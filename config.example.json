@@ -1,0 +1,12 @@
+{
+  "api_key": "sk-xxx",
+  "base_url": "https://api.openai.com",
+  "listen_host": "127.0.0.1",
+  "listen_port": 8787,
+  "model_map": {
+    "claude-opus-4-8": "gpt-5.5",
+    "claude-sonnet-5": "gpt-5.5",
+    "claude-fable-5": "gpt-5.5"
+  },
+  "default_model": "gpt-5.5"
+}
