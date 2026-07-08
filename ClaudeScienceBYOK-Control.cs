@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -28,6 +29,15 @@ namespace ClaudeScienceByokControl
     {
         public int ExitCode;
         public string Output;
+    }
+
+    internal sealed class GrantEntry
+    {
+        public string display { get; set; }
+        public string source { get; set; }
+        public string mount { get; set; }
+        public string mode { get; set; }
+        public string slug { get; set; }
     }
 
     internal sealed class MainForm : Form
@@ -58,11 +68,17 @@ namespace ClaudeScienceByokControl
         private readonly RoundedButton loadConfigButton;
         private readonly RoundedButton saveConfigButton;
         private readonly RoundedButton folderButton;
+        private readonly ComboBox grantPathBox;
+        private readonly ToggleButton grantWriteToggle;
+        private readonly RoundedButton grantAddButton;
+        private readonly FlowLayoutPanel grantListPanel;
+        private readonly Label grantHintLabel;
         private readonly StatusDot liveDot;
         private readonly StatusDot proxyDot;
         private readonly StatusDot scienceDot;
         private readonly StatusDot upstreamDot;
         private readonly Timer timer;
+        private readonly List<GrantEntry> grantEntries = new List<GrantEntry>();
         private bool busy;
 
         [DllImport("user32.dll")]
@@ -78,9 +94,9 @@ namespace ClaudeScienceByokControl
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.None;
             BackColor = Palette.Outside;
-            MinimumSize = new Size(720, 790);
-            MaximumSize = new Size(720, 790);
-            Size = new Size(720, 790);
+            MinimumSize = new Size(720, 950);
+            MaximumSize = new Size(720, 950);
+            Size = new Size(720, 950);
             Font = UiFont(10f, FontStyle.Regular);
             DoubleBuffered = true;
 
@@ -233,12 +249,78 @@ namespace ClaudeScienceByokControl
             stopButton.Click += async delegate { await StopByokAsync(); };
             root.Controls.Add(stopButton);
 
+            RoundedPanel grantPanel = new RoundedPanel();
+            grantPanel.ThemeRole = "window";
+            grantPanel.Radius = 0;
+            grantPanel.FillColor = Palette.Window;
+            grantPanel.BorderColor = Palette.Line;
+            grantPanel.Location = new Point(0, 594);
+            grantPanel.Size = new Size(720, 176);
+            root.Controls.Add(grantPanel);
+
+            Label grantCaption = SoftLabel("文件夹授权 / Folder Access", 12f, FontStyle.Bold, Palette.Muted);
+            grantCaption.Location = new Point(50, 14);
+            grantPanel.Controls.Add(grantCaption);
+
+            grantHintLabel = SoftLabel("输入 Windows 或 Linux 路径，点“读取”后会加入 Claude Science 授权。", 10f, FontStyle.Bold, Palette.Muted);
+            grantHintLabel.Location = new Point(50, 42);
+            grantPanel.Controls.Add(grantHintLabel);
+
+            grantPathBox = AddComboInput(grantPanel, 50, 70, 488, 42);
+            grantPathBox.KeyDown += async delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    await AddGrantPathAsync();
+                }
+            };
+
+            grantWriteToggle = new ToggleButton();
+            grantWriteToggle.Tag = "grantwrite";
+            grantWriteToggle.Text = "只读";
+            grantWriteToggle.ForeColor = Palette.Muted;
+            grantWriteToggle.BackColor = Palette.PanelRaised;
+            grantWriteToggle.Font = UiFont(9.5f, FontStyle.Bold);
+            grantWriteToggle.AutoSize = false;
+            grantWriteToggle.Location = new Point(548, 70);
+            grantWriteToggle.Size = new Size(58, 42);
+            grantWriteToggle.CheckedChanged += delegate
+            {
+                grantWriteToggle.Text = grantWriteToggle.Checked ? "读写" : "只读";
+                grantWriteToggle.Invalidate();
+            };
+            grantPanel.Controls.Add(grantWriteToggle);
+
+            grantAddButton = new RoundedButton();
+            grantAddButton.ThemeRole = "raised";
+            grantAddButton.Text = "读取";
+            grantAddButton.Location = new Point(612, 70);
+            grantAddButton.Size = new Size(60, 42);
+            grantAddButton.Radius = 12;
+            grantAddButton.FillColor = Palette.PanelRaised;
+            grantAddButton.HoverColor = Palette.PanelHover;
+            grantAddButton.ForeColor = Palette.Text;
+            grantAddButton.Font = UiFont(10f, FontStyle.Bold);
+            grantAddButton.Click += async delegate { await AddGrantPathAsync(); };
+            grantPanel.Controls.Add(grantAddButton);
+
+            grantListPanel = new FlowLayoutPanel();
+            grantListPanel.Tag = "surface:window";
+            grantListPanel.BackColor = Palette.Window;
+            grantListPanel.Location = new Point(50, 122);
+            grantListPanel.Size = new Size(622, 42);
+            grantListPanel.AutoScroll = true;
+            grantListPanel.WrapContents = false;
+            grantListPanel.FlowDirection = FlowDirection.TopDown;
+            grantPanel.Controls.Add(grantListPanel);
+
             RoundedPanel statusPanel = new RoundedPanel();
             statusPanel.ThemeRole = "window";
             statusPanel.Radius = 0;
             statusPanel.FillColor = Palette.Window;
             statusPanel.BorderColor = Palette.Line;
-            statusPanel.Location = new Point(0, 604);
+            statusPanel.Location = new Point(0, 786);
             statusPanel.Size = new Size(720, 104);
             root.Controls.Add(statusPanel);
 
@@ -278,7 +360,7 @@ namespace ClaudeScienceByokControl
             root.Controls.Add(logBox);
 
             Label poweredLabel = SoftLabel(PoweredByText, 10.5f, FontStyle.Bold, Palette.Muted);
-            poweredLabel.Location = new Point(50, 716);
+            poweredLabel.Location = new Point(50, 898);
             root.Controls.Add(poweredLabel);
 
             openButton = FooterButton("打开面板", 50);
@@ -321,6 +403,7 @@ namespace ClaudeScienceByokControl
             Shown += async delegate
             {
                 await LoadConfigToUiAsync(false);
+                await LoadGrantPathsAsync(false);
                 await RefreshStatusAsync(true);
             };
         }
@@ -397,6 +480,19 @@ namespace ClaudeScienceByokControl
                     textBox.BackColor = Palette.Window;
                     textBox.ForeColor = Palette.Muted;
                 }
+            }
+
+            ComboBox comboBox = control as ComboBox;
+            if (comboBox != null)
+            {
+                comboBox.BackColor = Palette.Input;
+                comboBox.ForeColor = Palette.Text;
+            }
+
+            FlowLayoutPanel flowPanel = control as FlowLayoutPanel;
+            if (flowPanel != null && tag == "surface:window")
+            {
+                flowPanel.BackColor = Palette.Window;
             }
 
             CheckBox checkBox = control as CheckBox;
@@ -623,6 +719,34 @@ namespace ClaudeScienceByokControl
             return box;
         }
 
+        private static ComboBox AddComboInput(Control parent, int x, int y, int width, int height)
+        {
+            RoundedPanel shell = new RoundedPanel();
+            shell.ThemeRole = "input";
+            shell.Radius = 13;
+            shell.FillColor = Palette.Input;
+            shell.BorderColor = Palette.Input;
+            shell.Location = new Point(x, y);
+            shell.Size = new Size(width, height);
+            parent.Controls.Add(shell);
+
+            ComboBox box = new ComboBox();
+            box.Tag = "textbox:input";
+            box.DropDownStyle = ComboBoxStyle.DropDown;
+            box.FlatStyle = FlatStyle.Flat;
+            box.BackColor = Palette.Input;
+            box.ForeColor = Palette.Text;
+            box.Font = UiFont(11f, FontStyle.Bold);
+            box.Location = new Point(14, 10);
+            box.Size = new Size(width - 28, 28);
+            box.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
+            box.AutoCompleteSource = AutoCompleteSource.ListItems;
+            box.IntegralHeight = false;
+            box.MaxDropDownItems = 10;
+            shell.Controls.Add(box);
+            return box;
+        }
+
         private static StatusDot AddStatus(Control parent, int x, int y, string text, out Label label)
         {
             StatusDot dot = new StatusDot();
@@ -642,7 +766,7 @@ namespace ClaudeScienceByokControl
             RoundedButton button = new RoundedButton();
             button.ThemeRole = "footer";
             button.Text = text;
-            button.Location = new Point(x, 746);
+            button.Location = new Point(x, 920);
             button.Size = new Size(120, 28);
             button.Radius = 8;
             button.FillColor = Palette.Window;
@@ -1083,6 +1207,10 @@ exit 0
             loadConfigButton.Enabled = !value;
             saveConfigButton.Enabled = !value;
             folderButton.Enabled = !value;
+            grantPathBox.Enabled = !value;
+            grantWriteToggle.Enabled = !value;
+            grantAddButton.Enabled = !value;
+            grantListPanel.Enabled = !value;
             Application.DoEvents();
         }
 
@@ -1343,6 +1471,422 @@ printf 'SCIENCE_STATUS=%s\n' ""$science_json""";
                 "代理：" + (proxyOk ? "运行" : "停止") + Environment.NewLine +
                 "服务：" + (scienceOk ? "运行" : "停止") + Environment.NewLine +
                 "上游：" + (upstreamOk ? "已连接" : "未连接");
+        }
+
+        private async Task LoadGrantPathsAsync(bool showMessage)
+        {
+            try
+            {
+                string command =
+@"python3 - <<'PY'
+import json
+from pathlib import Path
+data_dir = Path.home() / '.claude-science'
+grants_file = data_dir / 'byok-launcher-grants.json'
+entries = []
+if grants_file.exists():
+    try:
+        loaded = json.loads(grants_file.read_text(encoding='utf-8'))
+        if isinstance(loaded, list):
+            entries = loaded
+    except Exception:
+        entries = []
+print(json.dumps(entries, ensure_ascii=False))
+PY";
+                CommandResult result = await RunWslAsync(command, 8);
+                if (result.ExitCode != 0)
+                {
+                    throw new InvalidOperationException(result.Output);
+                }
+                ApplyGrantEntries(result.Output);
+                if (showMessage)
+                {
+                    AppendLog("授权路径列表已刷新。");
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("读取授权路径失败：\n" + ex.Message, "Claude Science BYOK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void ApplyGrantEntries(string json)
+        {
+            grantEntries.Clear();
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                try
+                {
+                    JavaScriptSerializer serializer = new JavaScriptSerializer();
+                    List<GrantEntry> entries = serializer.Deserialize<List<GrantEntry>>(json);
+                    if (entries != null)
+                    {
+                        for (int i = 0; i < entries.Count; i++)
+                        {
+                            GrantEntry entry = entries[i];
+                            if (entry != null && !string.IsNullOrWhiteSpace(entry.display) && !string.IsNullOrWhiteSpace(entry.mount))
+                            {
+                                grantEntries.Add(entry);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            grantPathBox.Items.Clear();
+            for (int i = 0; i < grantEntries.Count; i++)
+            {
+                grantPathBox.Items.Add(grantEntries[i].display);
+            }
+            RenderGrantRows();
+        }
+
+        private void RenderGrantRows()
+        {
+            grantListPanel.Controls.Clear();
+            if (grantEntries.Count == 0)
+            {
+                Label empty = SoftLabel("还没有添加路径。", 10f, FontStyle.Bold, Palette.Muted);
+                empty.Size = new Size(590, 28);
+                empty.AutoSize = false;
+                grantListPanel.Controls.Add(empty);
+                return;
+            }
+
+            for (int i = 0; i < grantEntries.Count; i++)
+            {
+                grantListPanel.Controls.Add(BuildGrantRow(grantEntries[i]));
+            }
+        }
+
+        private Control BuildGrantRow(GrantEntry entry)
+        {
+            RoundedPanel row = new RoundedPanel();
+            row.ThemeRole = "raised";
+            row.Radius = 10;
+            row.FillColor = Palette.PanelRaised;
+            row.BorderColor = Palette.PanelRaised;
+            row.Size = new Size(604, 30);
+            row.Margin = new Padding(0, 0, 0, 8);
+
+            Label mode = SoftLabel((entry.mode == "rw" ? "读写" : "只读"), 9f, FontStyle.Bold, entry.mode == "rw" ? Palette.OrangeText : Palette.Muted);
+            mode.AutoSize = false;
+            mode.TextAlign = ContentAlignment.MiddleLeft;
+            mode.Location = new Point(12, 5);
+            mode.Size = new Size(46, 20);
+            row.Controls.Add(mode);
+
+            Label path = SoftLabel(entry.display, 9.5f, FontStyle.Bold, Palette.Text);
+            path.AutoSize = false;
+            path.Location = new Point(64, 5);
+            path.Size = new Size(488, 20);
+            path.TextAlign = ContentAlignment.MiddleLeft;
+            path.UseCompatibleTextRendering = false;
+            row.Controls.Add(path);
+
+            Label remove = SoftLabel("×", 13f, FontStyle.Bold, Palette.Red);
+            remove.AutoSize = false;
+            remove.TextAlign = ContentAlignment.MiddleCenter;
+            remove.Location = new Point(562, 3);
+            remove.Size = new Size(28, 24);
+            remove.Cursor = Cursors.Hand;
+            remove.Click += async delegate { await RemoveGrantPathAsync(entry); };
+            row.Controls.Add(remove);
+
+            return row;
+        }
+
+        private async Task AddGrantPathAsync()
+        {
+            string input = (grantPathBox.Text ?? "").Trim();
+            string display;
+            string source;
+            string error;
+            if (!TryNormalizeGrantPath(input, out display, out source, out error))
+            {
+                MessageBox.Show(error, "Claude Science BYOK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string mode = grantWriteToggle.Checked ? "rw" : "ro";
+            string slug = BuildGrantSlug(display);
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["display"] = display;
+            payload["source"] = source;
+            payload["slug"] = slug;
+            payload["mode"] = mode;
+
+            SetBusy(true);
+            try
+            {
+                CommandResult result = await RunWslAsync(BuildAddGrantCommand(payload), 20);
+                if (result.ExitCode != 0)
+                {
+                    MessageBox.Show("添加授权路径失败：\n" + result.Output, "Claude Science BYOK", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                ApplyGrantEntries(result.Output);
+                grantPathBox.Text = display;
+                grantHintLabel.Text = "已添加。Claude Science 可使用 ~/ClaudeScienceAccess/" + slug;
+                AppendLog("已添加授权路径：" + display);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private async Task RemoveGrantPathAsync(GrantEntry entry)
+        {
+            if (entry == null)
+            {
+                return;
+            }
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["mount"] = entry.mount ?? "";
+            payload["source"] = entry.source ?? "";
+            payload["slug"] = entry.slug ?? "";
+
+            SetBusy(true);
+            try
+            {
+                CommandResult result = await RunWslAsync(BuildRemoveGrantCommand(payload), 20);
+                if (result.ExitCode != 0)
+                {
+                    MessageBox.Show("移除授权路径失败：\n" + result.Output, "Claude Science BYOK", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                ApplyGrantEntries(result.Output);
+                grantHintLabel.Text = "已移除路径授权。";
+                AppendLog("已移除授权路径：" + entry.display);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private static string BuildAddGrantCommand(Dictionary<string, object> payload)
+        {
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(serializer.Serialize(payload)));
+            return
+@"python3 - <<'PY'
+import base64, json, sqlite3, subprocess, sys, time, uuid
+from pathlib import Path
+
+payload = json.loads(base64.b64decode('" + encoded + @"').decode('utf-8'))
+data_dir = Path.home() / '.claude-science'
+grants_file = data_dir / 'byok-launcher-grants.json'
+access_root = Path.home() / 'ClaudeScienceAccess'
+source = Path(payload['source'])
+slug = payload['slug']
+mode = 'rw' if payload.get('mode') == 'rw' else 'ro'
+mount = access_root / slug
+
+if not source.exists() or not source.is_dir():
+    print('路径不存在或不是文件夹: ' + str(source))
+    sys.exit(2)
+
+data_dir.mkdir(parents=True, exist_ok=True)
+access_root.mkdir(parents=True, exist_ok=True)
+mount.mkdir(parents=True, exist_ok=True)
+
+if subprocess.run(['mountpoint', '-q', str(mount)]).returncode == 0:
+    subprocess.run(['sudo', '-n', 'umount', str(mount)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.check_call(['sudo', '-n', 'mount', '--bind', str(source), str(mount)])
+if mode == 'ro':
+    subprocess.check_call(['sudo', '-n', 'mount', '-o', 'remount,bind,ro', str(mount)])
+
+db = data_dir / 'operon-cli.db'
+if db.exists():
+    try:
+        con = sqlite3.connect(str(db), timeout=10)
+        con.execute('delete from host_grants where host_path=? or mount_name=?', (str(mount), slug))
+        con.execute(
+            'insert into host_grants(id,user_id,host_path,mount_name,created_at,mode) values(?,?,?,?,?,?)',
+            (str(uuid.uuid4()), 'local-dev', str(mount), slug, int(time.time() * 1000), mode),
+        )
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+entries = []
+if grants_file.exists():
+    try:
+        loaded = json.loads(grants_file.read_text(encoding='utf-8'))
+        if isinstance(loaded, list):
+            entries = loaded
+    except Exception:
+        entries = []
+entries = [e for e in entries if e.get('source') != str(source) and e.get('mount') != str(mount)]
+entries.insert(0, {
+    'display': payload['display'],
+    'source': str(source),
+    'mount': str(mount),
+    'mode': mode,
+    'slug': slug,
+})
+grants_file.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding='utf-8')
+print(json.dumps(entries, ensure_ascii=False))
+PY";
+        }
+
+        private static string BuildRemoveGrantCommand(Dictionary<string, object> payload)
+        {
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(serializer.Serialize(payload)));
+            return
+@"python3 - <<'PY'
+import base64, json, sqlite3, subprocess
+from pathlib import Path
+
+payload = json.loads(base64.b64decode('" + encoded + @"').decode('utf-8'))
+data_dir = Path.home() / '.claude-science'
+grants_file = data_dir / 'byok-launcher-grants.json'
+mount = Path(payload.get('mount') or '')
+source = payload.get('source') or ''
+slug = payload.get('slug') or ''
+
+if str(mount):
+    if subprocess.run(['mountpoint', '-q', str(mount)]).returncode == 0:
+        if subprocess.run(['sudo', '-n', 'umount', str(mount)]).returncode != 0:
+            subprocess.run(['sudo', '-n', 'umount', '-l', str(mount)])
+    try:
+        mount.rmdir()
+    except Exception:
+        pass
+
+db = data_dir / 'operon-cli.db'
+if db.exists():
+    try:
+        con = sqlite3.connect(str(db), timeout=10)
+        con.execute('delete from host_grants where host_path=? or mount_name=?', (str(mount), slug))
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+entries = []
+if grants_file.exists():
+    try:
+        loaded = json.loads(grants_file.read_text(encoding='utf-8'))
+        if isinstance(loaded, list):
+            entries = loaded
+    except Exception:
+        entries = []
+entries = [e for e in entries if e.get('mount') != str(mount) and e.get('source') != source and e.get('slug') != slug]
+grants_file.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding='utf-8')
+print(json.dumps(entries, ensure_ascii=False))
+PY";
+        }
+
+        private static bool TryNormalizeGrantPath(string input, out string display, out string source, out string error)
+        {
+            display = "";
+            source = "";
+            error = "";
+            input = TrimQuotes(input);
+            if (string.IsNullOrWhiteSpace(input))
+            {
+                error = "请先填写一个文件夹路径。";
+                return false;
+            }
+
+            if (input.StartsWith("/", StringComparison.Ordinal))
+            {
+                display = input.TrimEnd('/');
+                source = display;
+                return true;
+            }
+
+            string wslPrefix = @"\\wsl.localhost\Ubuntu\";
+            string wslPrefixOld = @"\\wsl$\Ubuntu\";
+            if (input.StartsWith(wslPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                source = "/" + input.Substring(wslPrefix.Length).Replace('\\', '/').TrimStart('/');
+                display = source;
+                return true;
+            }
+            if (input.StartsWith(wslPrefixOld, StringComparison.OrdinalIgnoreCase))
+            {
+                source = "/" + input.Substring(wslPrefixOld.Length).Replace('\\', '/').TrimStart('/');
+                display = source;
+                return true;
+            }
+
+            try
+            {
+                string windowsPath = input;
+                if (File.Exists(windowsPath))
+                {
+                    windowsPath = Path.GetDirectoryName(Path.GetFullPath(windowsPath));
+                }
+                else if (!Directory.Exists(windowsPath))
+                {
+                    error = "Windows 中找不到这个文件夹：\n" + input;
+                    return false;
+                }
+                windowsPath = Path.GetFullPath(windowsPath).TrimEnd('\\');
+                display = windowsPath;
+                source = WindowsPathToWslPath(windowsPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "路径格式不正确：\n" + ex.Message;
+                return false;
+            }
+        }
+
+        private static string TrimQuotes(string text)
+        {
+            text = (text ?? "").Trim();
+            if (text.Length >= 2)
+            {
+                char first = text[0];
+                char last = text[text.Length - 1];
+                if ((first == '"' && last == '"') || (first == '\'' && last == '\''))
+                {
+                    return text.Substring(1, text.Length - 2).Trim();
+                }
+            }
+            return text;
+        }
+
+        private static string BuildGrantSlug(string path)
+        {
+            string normalized = (path ?? "folder").Replace('\\', '/').TrimEnd('/');
+            int index = normalized.LastIndexOf('/');
+            string name = index >= 0 ? normalized.Substring(index + 1) : normalized;
+            name = Regex.Replace(name, @"[^A-Za-z0-9._-]+", "-").Trim('-', '.');
+            if (name.Length == 0)
+            {
+                name = "folder";
+            }
+            if (name.Length > 30)
+            {
+                name = name.Substring(0, 30).Trim('-', '.');
+            }
+            return name + "-" + ShortHash(normalized.ToLowerInvariant()).Substring(0, 8);
+        }
+
+        private static string ShortHash(string text)
+        {
+            using (SHA1 sha1 = SHA1.Create())
+            {
+                byte[] hash = sha1.ComputeHash(Encoding.UTF8.GetBytes(text ?? ""));
+                StringBuilder builder = new StringBuilder();
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    builder.Append(hash[i].ToString("x2"));
+                }
+                return builder.ToString();
+            }
         }
 
         private async Task RefreshLogsAsync()

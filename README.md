@@ -73,6 +73,7 @@ Open the EXE or use the desktop shortcut. The launcher can:
 - start Claude Science through WSL,
 - stop Claude Science and the BYOK proxy,
 - edit API key, endpoint, and model,
+- add or remove local folder access entries for Claude Science,
 - show service/proxy/upstream status,
 - switch between dark and light UI,
 - open the browser panel.
