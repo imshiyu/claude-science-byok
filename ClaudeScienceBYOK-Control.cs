@@ -2288,6 +2288,7 @@ fi";
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
             textBox = new TextBox();
+            textBox.Tag = "textbox:input";
             textBox.BorderStyle = BorderStyle.None;
             textBox.Location = new Point(0, 7);
             textBox.Font = Font;
