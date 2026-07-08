@@ -13,7 +13,7 @@ except ImportError:
     sys.exit("Missing dependency: pip install cryptography")
 
 
-ACCOUNT_ID = "local-byok-user"
+ACCOUNT_ID = "byok-user-000000000000000000"
 DATA_DIR = Path(os.environ.get("CLAUDE_SCIENCE_DATA_DIR", Path.home() / ".claude-science"))
 KEY_FILE = DATA_DIR / "encryption.key"
 TOKEN_DIR = DATA_DIR / ".oauth-tokens"

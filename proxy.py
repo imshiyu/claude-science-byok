@@ -340,6 +340,55 @@ class Handler(BaseHTTPRequestHandler):
 
         text_open = False
         block_index = 0
+        tool_blocks = {}
+        saw_tool = False
+        finish_reason = None
+
+        def close_text():
+            nonlocal text_open, block_index
+            if text_open:
+                self.wfile.write(sse("content_block_stop", {"type": "content_block_stop", "index": block_index}))
+                text_open = False
+                block_index += 1
+
+        def start_tool(idx):
+            nonlocal saw_tool
+            state = tool_blocks.setdefault(idx, {"id": None, "name": None, "args": "", "sent": 0, "started": False, "block_index": None})
+            if state["started"] or not state["name"]:
+                return state
+            close_text()
+            state["id"] = state["id"] or f"call_{uuid.uuid4().hex}"
+            state["block_index"] = len([s for s in tool_blocks.values() if s.get("started")]) + block_index
+            self.wfile.write(
+                sse(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": state["block_index"],
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": state["id"],
+                            "name": state["name"],
+                            "input": {},
+                        },
+                    },
+                )
+            )
+            state["started"] = True
+            saw_tool = True
+            return state
+
+        def close_tools():
+            nonlocal block_index
+            opened = sorted(
+                [s for s in tool_blocks.values() if s.get("started")],
+                key=lambda s: int(s.get("block_index") or 0),
+            )
+            for state in opened:
+                self.wfile.write(sse("content_block_stop", {"type": "content_block_stop", "index": state["block_index"]}))
+            if opened:
+                block_index = max(int(s.get("block_index") or 0) for s in opened) + 1
+
         try:
             with urllib.request.urlopen(self.make_request(payload), timeout=180) as resp:
                 for raw in resp:
@@ -350,7 +399,9 @@ class Handler(BaseHTTPRequestHandler):
                     if body == "[DONE]":
                         break
                     chunk = json.loads(body)
-                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {})
+                    choice = (chunk.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or {}
+                    finish_reason = choice.get("finish_reason") or finish_reason
                     text = delta.get("content")
                     if text:
                         if not text_open:
@@ -360,15 +411,48 @@ class Handler(BaseHTTPRequestHandler):
                             text_open = True
                         self.wfile.write(sse("content_block_delta", {"type": "content_block_delta", "index": block_index, "delta": {"type": "text_delta", "text": text}}))
                         self.wfile.flush()
+                    for call in delta.get("tool_calls") or []:
+                        idx = int(call.get("index") or 0)
+                        state = tool_blocks.setdefault(idx, {"id": None, "name": None, "args": "", "sent": 0, "started": False, "block_index": None})
+                        if call.get("id"):
+                            state["id"] = call.get("id")
+                        fn = call.get("function") or {}
+                        if fn.get("name"):
+                            state["name"] = fn.get("name")
+                        arg_delta = fn.get("arguments") or ""
+                        if arg_delta:
+                            state["args"] += arg_delta
+                        state = start_tool(idx)
+                        if state.get("started"):
+                            pending = state["args"][int(state.get("sent") or 0) :]
+                            if pending:
+                                self.wfile.write(
+                                    sse(
+                                        "content_block_delta",
+                                        {
+                                            "type": "content_block_delta",
+                                            "index": state["block_index"],
+                                            "delta": {"type": "input_json_delta", "partial_json": pending},
+                                        },
+                                    )
+                                )
+                                state["sent"] = len(state["args"])
+                                self.wfile.flush()
         except Exception as exc:
             self.wfile.write(sse("error", {"type": "error", "error": {"type": "upstream_error", "message": str(exc)}}))
         finally:
-            if text_open:
-                self.wfile.write(sse("content_block_stop", {"type": "content_block_stop", "index": block_index}))
+            close_text()
+            close_tools()
+            if saw_tool or finish_reason == "tool_calls":
+                stop_reason = "tool_use"
+            elif finish_reason == "length":
+                stop_reason = "max_tokens"
+            else:
+                stop_reason = "end_turn"
             self.wfile.write(
                 sse(
                     "message_delta",
-                    {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 0}},
+                    {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": {"output_tokens": 0}},
                 )
             )
             self.wfile.write(sse("message_stop", {"type": "message_stop"}))
