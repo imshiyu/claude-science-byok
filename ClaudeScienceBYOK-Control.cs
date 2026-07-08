@@ -1682,7 +1682,7 @@ mode = 'rw' if payload.get('mode') == 'rw' else 'ro'
 mount = access_root / slug
 
 if not source.exists() or not source.is_dir():
-    print('路径不存在或不是文件夹: ' + str(source))
+    print('Path does not exist or is not a directory: ' + str(source))
     sys.exit(2)
 
 data_dir.mkdir(parents=True, exist_ok=True)
