@@ -68,7 +68,7 @@ namespace ClaudeScienceByokControl
         private readonly RoundedButton loadConfigButton;
         private readonly RoundedButton saveConfigButton;
         private readonly RoundedButton folderButton;
-        private readonly ComboBox grantPathBox;
+        private readonly PathDropDownBox grantPathBox;
         private readonly ToggleButton grantWriteToggle;
         private readonly RoundedButton grantAddButton;
         private readonly FlowLayoutPanel grantListPanel;
@@ -482,11 +482,10 @@ namespace ClaudeScienceByokControl
                 }
             }
 
-            ComboBox comboBox = control as ComboBox;
-            if (comboBox != null)
+            PathDropDownBox pathDropDown = control as PathDropDownBox;
+            if (pathDropDown != null)
             {
-                comboBox.BackColor = Palette.Input;
-                comboBox.ForeColor = Palette.Text;
+                pathDropDown.ApplyPalette();
             }
 
             FlowLayoutPanel flowPanel = control as FlowLayoutPanel;
@@ -719,7 +718,7 @@ namespace ClaudeScienceByokControl
             return box;
         }
 
-        private static ComboBox AddComboInput(Control parent, int x, int y, int width, int height)
+        private static PathDropDownBox AddComboInput(Control parent, int x, int y, int width, int height)
         {
             RoundedPanel shell = new RoundedPanel();
             shell.ThemeRole = "input";
@@ -730,19 +729,14 @@ namespace ClaudeScienceByokControl
             shell.Size = new Size(width, height);
             parent.Controls.Add(shell);
 
-            ComboBox box = new ComboBox();
+            PathDropDownBox box = new PathDropDownBox();
             box.Tag = "textbox:input";
-            box.DropDownStyle = ComboBoxStyle.DropDown;
-            box.FlatStyle = FlatStyle.Flat;
             box.BackColor = Palette.Input;
             box.ForeColor = Palette.Text;
             box.Font = UiFont(11f, FontStyle.Bold);
-            box.Location = new Point(14, 10);
-            box.Size = new Size(width - 28, 28);
-            box.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
-            box.AutoCompleteSource = AutoCompleteSource.ListItems;
-            box.IntegralHeight = false;
-            box.MaxDropDownItems = 10;
+            box.Location = new Point(14, 7);
+            box.Size = new Size(width - 28, height - 14);
+            box.ApplyPalette();
             shell.Controls.Add(box);
             return box;
         }
@@ -2264,6 +2258,200 @@ fi";
             path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
             path.CloseFigure();
             return path;
+        }
+    }
+
+    internal sealed class PathDropDownBox : Control
+    {
+        private readonly TextBox textBox;
+        private readonly DropArrowButton arrowButton;
+        private readonly ContextMenuStrip menu;
+
+        public readonly List<string> Items = new List<string>();
+
+        public override string Text
+        {
+            get { return textBox == null ? base.Text : textBox.Text; }
+            set
+            {
+                if (textBox == null)
+                {
+                    base.Text = value ?? "";
+                    return;
+                }
+                textBox.Text = value ?? "";
+            }
+        }
+
+        public PathDropDownBox()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+            textBox = new TextBox();
+            textBox.BorderStyle = BorderStyle.None;
+            textBox.Location = new Point(0, 7);
+            textBox.Font = Font;
+            textBox.KeyDown += delegate(object sender, KeyEventArgs e) { OnKeyDown(e); };
+            Controls.Add(textBox);
+
+            arrowButton = new DropArrowButton();
+            arrowButton.Cursor = Cursors.Hand;
+            arrowButton.Click += delegate { ShowPathMenu(); };
+            Controls.Add(arrowButton);
+
+            menu = new ContextMenuStrip();
+            menu.ShowImageMargin = false;
+            menu.RenderMode = ToolStripRenderMode.System;
+            menu.Opening += delegate
+            {
+                ApplyMenuPalette();
+            };
+
+            ApplyPalette();
+        }
+
+        public void ApplyPalette()
+        {
+            BackColor = Palette.Input;
+            ForeColor = Palette.Text;
+            textBox.BackColor = Palette.Input;
+            textBox.ForeColor = Palette.Text;
+            arrowButton.BackColor = Palette.Input;
+            arrowButton.ArrowColor = Palette.Muted;
+            ApplyMenuPalette();
+            Invalidate(true);
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            base.OnFontChanged(e);
+            if (textBox != null)
+            {
+                textBox.Font = Font;
+            }
+            LayoutChildren();
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            LayoutChildren();
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            textBox.Enabled = Enabled;
+            arrowButton.Enabled = Enabled;
+            ApplyPalette();
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            textBox.Focus();
+        }
+
+        private void LayoutChildren()
+        {
+            if (Width <= 0 || Height <= 0)
+            {
+                return;
+            }
+            int arrowWidth = 34;
+            int textHeight = Math.Min(24, Math.Max(18, Height - 12));
+            textBox.Location = new Point(0, Math.Max(4, (Height - textHeight) / 2 + 1));
+            textBox.Size = new Size(Math.Max(20, Width - arrowWidth - 4), textHeight);
+            arrowButton.Location = new Point(Width - arrowWidth, 0);
+            arrowButton.Size = new Size(arrowWidth, Height);
+        }
+
+        private void ShowPathMenu()
+        {
+            menu.Items.Clear();
+            if (Items.Count == 0)
+            {
+                ToolStripMenuItem empty = new ToolStripMenuItem("没有已添加路径");
+                empty.Enabled = false;
+                menu.Items.Add(empty);
+            }
+            else
+            {
+                for (int i = 0; i < Items.Count; i++)
+                {
+                    string value = Items[i];
+                    ToolStripMenuItem item = new ToolStripMenuItem(value);
+                    item.AutoToolTip = true;
+                    item.ToolTipText = value;
+                    item.Click += delegate { Text = value; textBox.SelectionStart = textBox.TextLength; };
+                    menu.Items.Add(item);
+                }
+            }
+            ApplyMenuPalette();
+            menu.Show(this, new Point(0, Height + 2));
+        }
+
+        private void ApplyMenuPalette()
+        {
+            if (menu == null)
+            {
+                return;
+            }
+            menu.BackColor = Palette.PanelRaised;
+            menu.ForeColor = Palette.Text;
+            for (int i = 0; i < menu.Items.Count; i++)
+            {
+                menu.Items[i].BackColor = Palette.PanelRaised;
+                menu.Items[i].ForeColor = Palette.Text;
+                menu.Items[i].Font = Font;
+            }
+        }
+    }
+
+    internal sealed class DropArrowButton : Control
+    {
+        public Color ArrowColor = Palette.Muted;
+        private bool hover;
+
+        public DropArrowButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush background = new SolidBrush(Palette.Input))
+            {
+                e.Graphics.FillRectangle(background, ClientRectangle);
+            }
+
+            Color arrow = hover ? Palette.Text : ArrowColor;
+            Point center = new Point(Width / 2, Height / 2 + 1);
+            Point[] points = new[]
+            {
+                new Point(center.X - 5, center.Y - 3),
+                new Point(center.X + 5, center.Y - 3),
+                new Point(center.X, center.Y + 4),
+            };
+            using (SolidBrush brush = new SolidBrush(arrow))
+            {
+                e.Graphics.FillPolygon(brush, points);
+            }
         }
     }
 
