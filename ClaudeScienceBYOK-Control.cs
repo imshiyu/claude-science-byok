@@ -791,7 +791,7 @@ p = Path.home() / '.claude-science' / 'byok-proxy.json'
 if p.exists():
     print(p.read_text(encoding='utf-8'), end='')
 PY";
-            CommandResult result = await RunWslAsync(command, 8);
+            CommandResult result = await RunWslAsync(command, 25);
             if (result.ExitCode != 0)
             {
                 return "";
@@ -802,20 +802,22 @@ PY";
         private async Task WriteConfigJsonAsync(string json)
         {
             string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(json ?? ""));
-            string command =
-@"python3 - <<'PY'
-import base64
-import os
-from pathlib import Path
-p = Path.home() / '.claude-science' / 'byok-proxy.json'
-p.parent.mkdir(parents=True, exist_ok=True)
-p.write_bytes(base64.b64decode('" + payload + @"'))
-os.chmod(str(p), 0o600)
-print('saved')
-PY";
-            CommandResult result = await RunWslAsync(command, 8);
+            string python =
+                "import base64,os,sys; from pathlib import Path; " +
+                "p=Path.home()/'.claude-science'/'byok-proxy.json'; " +
+                "p.parent.mkdir(parents=True,exist_ok=True); " +
+                "p.write_bytes(base64.b64decode(sys.stdin.buffer.read())); " +
+                "os.chmod(str(p),0o600); print('saved')";
+            string arguments = "-d " + Distro + " -- python3 -c " + QuoteWinArg(python);
+            CommandResult result = await RunWslStandardInputAsync(arguments, payload, 25);
             if (result.ExitCode != 0)
             {
+                // WSL can take longer to wake after a cold start. Retry the idempotent write once.
+                result = await RunWslStandardInputAsync(arguments, payload, 25);
+            }
+            if (result.ExitCode != 0)
+            {
+                AppendDebugLog("SAVE_CONFIG exit=" + result.ExitCode + Environment.NewLine + (result.Output ?? ""));
                 throw new InvalidOperationException(CleanOutput(result.Output ?? "写入配置失败"));
             }
         }
@@ -1011,7 +1013,9 @@ rm -f ""$tmp""
 printf '\n" + WslExitMarker + @"%s\n' ""$code""
 exit 0
 ";
-            psi.Arguments = "-d " + Distro + " -- bash -s";
+            // Python tolerates the GUI process's input encoding marker, then passes the decoded bytes to Bash.
+            psi.Arguments = "-d " + Distro + " -- python3 -c " + QuoteWinArg(
+                "import base64,subprocess,sys;sys.exit(subprocess.run(['bash','-s'],input=base64.b64decode(sys.stdin.buffer.read())).returncode)");
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
             psi.RedirectStandardInput = true;
@@ -1024,7 +1028,10 @@ exit 0
             {
                 process.StartInfo = psi;
                 process.Start();
-                process.StandardInput.Write(wrappedCommand);
+                byte[] scriptBytes = new UTF8Encoding(false).GetBytes(wrappedCommand);
+                byte[] transportBytes = Encoding.ASCII.GetBytes(Convert.ToBase64String(scriptBytes));
+                process.StandardInput.BaseStream.Write(transportBytes, 0, transportBytes.Length);
+                process.StandardInput.BaseStream.Flush();
                 process.StandardInput.Close();
                 Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
                 Task<string> stderrTask = process.StandardError.ReadToEndAsync();
@@ -1040,6 +1047,54 @@ exit 0
                 string stderr = await stderrTask;
                 return DecodeWslOutput(stdout + stderr, process.ExitCode);
             }
+        }
+
+        private static async Task<CommandResult> RunWslStandardInputAsync(string arguments, string input, int timeoutSeconds)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = "wsl.exe";
+            psi.Arguments = arguments;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
+            psi.StandardErrorEncoding = Encoding.UTF8;
+
+            using (Process process = new Process())
+            {
+                process.StartInfo = psi;
+                process.Start();
+                byte[] bytes = new UTF8Encoding(false).GetBytes(input ?? "");
+                process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                process.StandardInput.BaseStream.Flush();
+                process.StandardInput.Close();
+                Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+
+                bool exited = await Task.Run(delegate { return process.WaitForExit(timeoutSeconds * 1000); });
+                if (!exited)
+                {
+                    try { process.Kill(); } catch { }
+                    return new CommandResult { ExitCode = 124, Output = "Timed out after " + timeoutSeconds + " seconds." };
+                }
+
+                string stdout = await stdoutTask;
+                string stderr = await stderrTask;
+                return new CommandResult
+                {
+                    ExitCode = process.ExitCode,
+                    Output = CleanOutput(stdout + stderr).TrimEnd()
+                };
+            }
+        }
+
+        // Direct Python invocation avoids WSL's additional command-line parsing layer for status checks.
+        private static Task<CommandResult> RunWslPythonAsync(string pythonProgram, int timeoutSeconds)
+        {
+            string arguments = "-d " + Distro + " -- python3 -c " + QuoteWinArg(pythonProgram);
+            return RunWslStandardInputAsync(arguments, "", timeoutSeconds);
         }
 
         private static CommandResult DecodeWslOutput(string text, int fallbackExitCode)
@@ -1234,9 +1289,7 @@ exit 0
             try
             {
                 AppendLog("已提交启动命令，正在后台启动 Claude Science BYOK...");
-                string startScript = "cd " + ShellQuote(RepoLinuxPath()) + " && ./start-wsl.sh >\"$HOME/.claude-science/byok-launcher-start.log\" 2>&1 </dev/null";
-                string startCommand = "setsid -f bash -lc " + ShellQuote(startScript) + "\nprintf '启动命令已进入后台。'";
-                CommandResult result = await RunWslAsync(startCommand, 6);
+                CommandResult result = await StartWslServicesAsync();
                 AppendLog(result.Output);
                 AppendDebugLog("START exit=" + result.ExitCode + Environment.NewLine + result.Output);
 
@@ -1269,6 +1322,20 @@ exit 0
                 SetOperationText("一键启动并打开", "全部停止");
                 SetBusy(false);
             }
+        }
+
+        private async Task<CommandResult> StartWslServicesAsync()
+        {
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            string repoPathJson = serializer.Serialize(RepoLinuxPath());
+            string python =
+                "import os,subprocess; from pathlib import Path; " +
+                "root=Path(" + repoPathJson + "); " +
+                "data=Path.home()/'.claude-science'; data.mkdir(parents=True,exist_ok=True); " +
+                "log=open(str(data/'byok-launcher-start.log'),'ab',0); " +
+                "subprocess.Popen(['bash',str(root/'start-wsl.sh')],stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True); " +
+                "print('启动命令已进入后台。')";
+            return await RunWslPythonAsync(python, 8);
         }
 
         private async Task StopByokAsync()
@@ -1370,17 +1437,25 @@ printf 'Stopped.\n'";
 
         private async Task OpenScienceUrlAsync()
         {
-            string command =
-@"export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-claude-science url 2>/dev/null | grep -E '^http' | tail -n 1";
-            CommandResult result = await RunWslAsync(command, 8);
+            string python =
+@"import subprocess
+from pathlib import Path
+executable=str(Path.home()/'.local'/'bin'/'claude-science')
+raw=subprocess.check_output([executable,'url'],stderr=subprocess.DEVNULL,timeout=5).decode('utf-8','replace')
+for line in reversed(raw.splitlines()):
+    line=line.strip()
+    if line.startswith(('http://','https://')):
+        print(line)
+        break
+";
+            CommandResult result = await RunWslPythonAsync(python, 8);
             string url = FirstHttpLine(result.Output);
             if (string.IsNullOrWhiteSpace(url))
             {
-                url = ScienceUrl;
+                throw new InvalidOperationException("未能获取 Claude Science 的本机授权链接。请先点击“一键启动并打开”后重试。");
             }
             Process.Start(url);
-            AppendLog("已打开 " + url);
+            AppendLog("已打开 Claude Science 面板。");
         }
 
         private static string FirstHttpLine(string text)
@@ -1414,11 +1489,11 @@ fi
 printf 'PROXY_PID=%s\n' ""$proxy_pid""
 printf 'PROXY_HEALTH=%s\n' ""$proxy_json""
 printf 'SCIENCE_STATUS=%s\n' ""$science_json""";
-            CommandResult result = await RunWslAsync(command, 5);
+            CommandResult result = await ReadWslServiceStatusAsync();
             string text = result.Output ?? "";
-            bool proxyOk = text.Contains("PROXY_HEALTH={\"status\": \"ok\"") || text.Contains("PROXY_HEALTH={\"status\":\"ok\"");
-            bool scienceOk = text.Contains("\"running\": true") || text.Contains("\"running\":true");
-            bool upstreamOk = proxyOk && text.Contains("\"upstream\"");
+            bool proxyOk = text.Contains("\"proxy_ok\":true");
+            bool scienceOk = text.Contains("\"science_ok\":true");
+            bool upstreamOk = text.Contains("\"upstream_ok\":true");
 
             liveDot.DotColor = scienceOk ? Palette.Green : Palette.Red;
             proxyDot.DotColor = proxyOk ? Palette.Green : Palette.Red;
@@ -1457,6 +1532,34 @@ printf 'SCIENCE_STATUS=%s\n' ""$science_json""";
 
             statusBox.Text = BuildStatusSummary(proxyOk, scienceOk, upstreamOk);
             return proxyOk && scienceOk;
+        }
+
+        private static async Task<CommandResult> ReadWslServiceStatusAsync()
+        {
+            string python =
+@"import json,subprocess,urllib.request
+from pathlib import Path
+status={'proxy_ok':False,'science_ok':False,'upstream_ok':False}
+try:
+    config_path=Path.home()/'.claude-science'/'byok-proxy.json'
+    config=json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
+    host=str(config.get('listen_host') or '127.0.0.1')
+    port=int(config.get('listen_port') or 8787)
+    with urllib.request.urlopen('http://%s:%s/health' % (host,port),timeout=1) as response:
+        health=json.loads(response.read().decode('utf-8'))
+    status['proxy_ok']=health.get('status') == 'ok'
+    status['upstream_ok']=status['proxy_ok'] and bool(health.get('upstream'))
+except Exception:
+    pass
+try:
+    executable=str(Path.home()/'.local'/'bin'/'claude-science')
+    raw=subprocess.check_output([executable,'status'],stderr=subprocess.DEVNULL,timeout=2)
+    status['science_ok']=bool(json.loads(raw.decode('utf-8')).get('running'))
+except Exception:
+    pass
+print(json.dumps(status,separators=(',',':')))
+";
+            return await RunWslPythonAsync(python, 5);
         }
 
         private static string BuildStatusSummary(bool proxyOk, bool scienceOk, bool upstreamOk)

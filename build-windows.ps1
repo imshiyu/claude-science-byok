@@ -22,4 +22,8 @@ if (!(Test-Path -LiteralPath $Compiler)) {
     /out:$Output `
     $Source
 
+if ($LASTEXITCODE -ne 0) {
+    throw "C# compiler failed with exit code $LASTEXITCODE"
+}
+
 Write-Host "Built $Output"

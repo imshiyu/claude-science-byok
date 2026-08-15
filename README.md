@@ -78,6 +78,21 @@ Open the EXE or use the desktop shortcut. The launcher can:
 - switch between dark and light UI,
 - open the browser panel.
 
+Use **Start and Open** to access the browser panel. The launcher retrieves the
+official local URL from `claude-science url` and opens it automatically. Do not
+bookmark a bare `http://localhost:8000` address: Claude Science requires the
+locally generated URL for browser access.
+
+## Troubleshooting
+
+- **Browser says that you have been signed out:** return to the launcher and
+  choose **Start and Open**. It opens a fresh local Claude Science URL.
+- **The launcher shows an incorrect stopped status after startup:** this has
+  been fixed in v1.0.1. The launcher now checks the proxy and Claude Science
+  directly inside WSL.
+- **Configuration does not save on the first attempt:** start WSL once, then
+  save again. The launcher retries the safe local write after a cold WSL start.
+
 ## Notes
 
 This project stores API configuration locally and masks secrets in logs. Do not
