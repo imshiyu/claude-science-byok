@@ -4,6 +4,7 @@
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 import urllib.error
@@ -39,13 +40,44 @@ def load_config():
 
 
 CFG = load_config()
+CFG_LOCK = threading.Lock()
 
 
-def map_model(name):
+def config_stamp():
+    try:
+        return CONFIG_PATH.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+CFG_STAMP = config_stamp()
+
+
+def current_config():
+    """Reload request configuration after a successful atomic config save."""
+    global CFG, CFG_STAMP
+    stamp = config_stamp()
+    if stamp == CFG_STAMP:
+        return CFG
+    with CFG_LOCK:
+        stamp = config_stamp()
+        if stamp == CFG_STAMP:
+            return CFG
+        try:
+            updated = load_config()
+        except (OSError, ValueError, json.JSONDecodeError):
+            return CFG
+        CFG = updated
+        CFG_STAMP = stamp
+        return CFG
+
+
+def map_model(name, cfg=None):
+    cfg = cfg or current_config()
     if not name:
-        return str(CFG.get("default_model") or "gpt-5.5")
-    model_map = CFG.get("model_map") or {}
-    return str(model_map.get(name) or CFG.get("default_model") or name)
+        return str(cfg.get("default_model") or "gpt-5.5")
+    model_map = cfg.get("model_map") or {}
+    return str(model_map.get(name) or cfg.get("default_model") or name)
 
 
 def content_text(content: Any) -> str:
@@ -255,15 +287,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/health":
             self.send_json(404, {"error": "not found"})
             return
-        key = str(CFG.get("api_key") or "")
+        cfg = current_config()
+        key = str(cfg.get("api_key") or "")
         self.send_json(
             200,
             {
                 "status": "ok",
-                "upstream": CFG.get("base_url"),
+                "upstream": cfg.get("base_url"),
                 "key_prefix": key[:8] + "..." if key else "",
-                "model_map": CFG.get("model_map") or {},
-                "default_model": CFG.get("default_model"),
+                "model_map": cfg.get("model_map") or {},
+                "default_model": cfg.get("default_model"),
             },
         )
 
@@ -280,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             req = self.read_json()
-            model = map_model(req.get("model"))
+            model = map_model(req.get("model"), current_config())
             upstream = to_openai_request(req, model)
             if upstream.get("stream"):
                 self.forward_stream(upstream, model)
@@ -290,8 +323,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"type": "error", "error": {"type": "proxy_error", "message": str(exc)}})
 
     def make_request(self, payload):
-        url = str(CFG.get("base_url", "")).rstrip("/") + "/v1/chat/completions"
-        api_key = str(CFG.get("api_key") or "")
+        cfg = current_config()
+        url = str(cfg.get("base_url", "")).rstrip("/") + "/v1/chat/completions"
+        api_key = str(cfg.get("api_key") or "")
         return urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -464,10 +498,11 @@ class ThreadingServer(ThreadingMixIn, HTTPServer):
 
 
 def main():
-    if not CFG.get("api_key") or CFG.get("api_key") == "sk-xxx":
+    cfg = current_config()
+    if not cfg.get("api_key") or cfg.get("api_key") == "sk-xxx":
         sys.exit(f"Set api_key in {CONFIG_PATH}")
-    host = str(CFG.get("listen_host") or "127.0.0.1")
-    port = int(CFG.get("listen_port") or 8787)
+    host = str(cfg.get("listen_host") or "127.0.0.1")
+    port = int(cfg.get("listen_port") or 8787)
     print(f"BYOK proxy listening on http://{host}:{port}", flush=True)
     ThreadingServer((host, port), Handler).serve_forever()
 

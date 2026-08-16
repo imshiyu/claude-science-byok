@@ -83,6 +83,11 @@ official local URL from `claude-science url` and opens it automatically. Do not
 bookmark a bare `http://localhost:8000` address: Claude Science requires the
 locally generated URL for browser access.
 
+Saving a BYOK configuration does not restart the proxy or Claude Science.
+The API key, endpoint, and model mapping are reloaded by the proxy before the
+next request. Changes to the proxy listening host or port still require a
+manual restart.
+
 ## Troubleshooting
 
 - **Browser says that you have been signed out:** return to the launcher and
@@ -90,6 +95,9 @@ locally generated URL for browser access.
 - **The launcher shows an incorrect stopped status after startup:** this has
   been fixed in v1.0.1. The launcher now checks the proxy and Claude Science
   directly inside WSL.
+- **A saved endpoint or model does not take effect:** this has been fixed in
+  v1.0.2. Save the configuration and send the next request; no restart is
+  required.
 - **Configuration does not save on the first attempt:** start WSL once, then
   save again. The launcher retries the safe local write after a cold WSL start.
 

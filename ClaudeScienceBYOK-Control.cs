@@ -806,7 +806,7 @@ PY";
                 "import base64,os,sys; from pathlib import Path; " +
                 "p=Path.home()/'.claude-science'/'byok-proxy.json'; " +
                 "p.parent.mkdir(parents=True,exist_ok=True); " +
-                "p.write_bytes(base64.b64decode(sys.stdin.buffer.read())); " +
+                "tmp=p.with_suffix('.json.tmp'); tmp.write_bytes(base64.b64decode(sys.stdin.buffer.read())); os.replace(str(tmp),str(p)); " +
                 "os.chmod(str(p),0o600); print('saved')";
             string arguments = "-d " + Distro + " -- python3 -c " + QuoteWinArg(python);
             CommandResult result = await RunWslStandardInputAsync(arguments, payload, 25);
@@ -926,18 +926,7 @@ PY";
 
                 string json = BuildConfigJson(apiKey, baseUrl, listenHost, listenPort, model);
                 await WriteConfigJsonAsync(json);
-                AppendLog("配置已保存。API Key 不会在日志中完整显示。");
-
-                DialogResult restart = MessageBox.Show(
-                    "配置已保存。是否立即重启 BYOK 代理和 Claude Science？",
-                    "Claude Science BYOK",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question);
-                if (restart == DialogResult.Yes)
-                {
-                    await StopByokAsync();
-                    await StartByokAsync();
-                }
+                AppendLog("配置已保存，将在下一次请求自动生效，无需重启。API Key 不会在日志中完整显示。");
             }
             catch (Exception ex)
             {
